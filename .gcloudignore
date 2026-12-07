@@ -14,4 +14,6 @@
 .gitignore
 
 node_modules
+.github
+gha-creds-*.json
 #!include:.gitignore
