@@ -13,6 +13,8 @@ const FORECAST_URL =
 const DISCUSSION_URL =
   'https://forecast.weather.gov/product.php?site=BOX&issuedby=BOX&product=AFD&format=CI&version=1&glossary=1&highlight=off';
 
+const FETCH_TIMEOUT_MS = 15000;
+
 const PROMPT_TEMPLATE = `You're a friendly local meteorologist. Don't describe yourself that way. Let it show instead. Use the voice of Dave Epstein (@growingwisdom). Here's the forecast for Lexington, MA:
 
 <forecast>{{FORECAST_HTML}}</forecast>
@@ -21,7 +23,11 @@ And here's the NWS forecast discussion to go along with it:
 
 <discussion>{{DISCUSSION_HTML}}</discussion>
 
-Transform these into a shorter, more approachable form for the layman who just wants to know what the weather's going to be like - and a little of the why. Don't ask any questions at the end. Don't use section headings either.`;
+Transform these into a shorter, more approachable form for the layman who just wants to know what the weather's going to be like - and a little of the why.
+
+Start with a single line beginning with "TL;DR:" that sums up today and the next few days in one or two short sentences. Then leave a blank line and follow with the expanded narrative: 2-3 short paragraphs that lead with today, hit the highlights for the next few days, and explain the why when it's interesting. Skip minor details and technical jargon. Please don't mention the Battle Green.
+
+Don't ask any questions at the end. Don't use section headings either.`;
 
 functions.http('weatherbot', async (_req, res) => {
   const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
@@ -40,8 +46,14 @@ functions.http('weatherbot', async (_req, res) => {
 
   try {
     const [forecastRes, discussionRes] = await Promise.all([
-      fetch(FORECAST_URL, { headers }),
-      fetch(DISCUSSION_URL, { headers }),
+      fetch(FORECAST_URL, {
+        headers,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      }),
+      fetch(DISCUSSION_URL, {
+        headers,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      }),
     ]);
 
     if (!forecastRes.ok) {
@@ -62,12 +74,17 @@ functions.http('weatherbot', async (_req, res) => {
       .eq(1)
       .find('tbody tr td')
       .first();
-    const forecastContent =
-      forecastTd.length > 0 ? (forecastTd.html() || '').trim() : '';
+    const forecastContent = (forecastTd.html() || '').trim();
 
     const discussionPre = $discussion('#proddiff');
-    const discussionContent =
-      discussionPre.length > 0 ? (discussionPre.html() || '').trim() : '';
+    const discussionContent = (discussionPre.html() || '').trim();
+
+    if (!forecastContent) {
+      throw new Error('failed to extract forecast from NWS page');
+    }
+    if (!discussionContent) {
+      throw new Error('failed to extract discussion from NWS page');
+    }
 
     const prompt = PROMPT_TEMPLATE.replace(
       '{{FORECAST_HTML}}',
@@ -75,7 +92,7 @@ functions.http('weatherbot', async (_req, res) => {
     ).replace('{{DISCUSSION_HTML}}', discussionContent);
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: prompt,
     });
 
@@ -101,10 +118,14 @@ functions.http('weatherbot', async (_req, res) => {
   } catch (error) {
     console.error('error executing function:', error.message);
 
-    await slack.chat.postMessage({
-      channel: SLACK_CHANNEL_ID,
-      text: `Error executing function: ${error.message}`,
-    });
+    try {
+      await slack.chat.postMessage({
+        channel: SLACK_CHANNEL_ID,
+        text: `Error executing function: ${error.message}`,
+      });
+    } catch (slackError) {
+      console.error('error posting to slack:', slackError.message);
+    }
 
     res.status(500).send('internal server error');
   }
